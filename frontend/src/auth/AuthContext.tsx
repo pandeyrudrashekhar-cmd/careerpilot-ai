@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react'
 import type { Session, User } from '@supabase/supabase-js'
 import { useQueryClient } from '@tanstack/react-query'
-import { requireSupabase, supabase, supabaseConfigurationError } from '../lib/supabase'
+import { getAuthCallbackUrl, requireSupabase, supabase, supabaseConfigurationError } from '../lib/supabase'
 
 interface AuthContextValue {
   user: User | null
@@ -11,6 +11,7 @@ interface AuthContextValue {
   initializationError: string | null
   signIn: (email: string, password: string) => Promise<void>
   signUp: (email: string, password: string, displayName: string) => Promise<boolean>
+  resendSignupConfirmation: (email: string) => Promise<void>
   signOut: () => Promise<void>
 }
 
@@ -84,7 +85,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
     const { data, error } = await client.auth.signUp({
       email,
       password,
-      options: { data: { display_name: displayName } },
+      options: {
+        data: { display_name: displayName },
+        emailRedirectTo: getAuthCallbackUrl(),
+      },
     })
     if (error) throw error
 
@@ -95,6 +99,16 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     return Boolean(data.session)
   }, [applySession])
+
+  const resendSignupConfirmation = useCallback(async (email: string) => {
+    const client = requireSupabase()
+    const { error } = await client.auth.resend({
+      type: 'signup',
+      email,
+      options: { emailRedirectTo: getAuthCallbackUrl() },
+    })
+    if (error) throw error
+  }, [])
 
   const signOut = useCallback(async () => {
     const client = requireSupabase()
@@ -113,8 +127,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
     initializationError,
     signIn,
     signUp,
+    resendSignupConfirmation,
     signOut,
-  }), [session, loading, initializationError, signIn, signUp, signOut])
+  }), [session, loading, initializationError, signIn, signUp, resendSignupConfirmation, signOut])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

@@ -133,10 +133,22 @@ worker unless memory and CPU are measured on the target plan.
    accepted as a compatibility fallback. If both are set, `VITE_API_URL` wins.
    These values are compiled into the browser bundle: only public URLs and the
    publishable/anon key belong here.
-4. Never add `GROQ_API_KEY`, `DATABASE_URL`, `DIRECT_URL`,
+4. In Supabase **Authentication → URL Configuration**, set the Site URL to
+   `https://careerpilot-ai-vercel.vercel.app` and add these exact Redirect URLs:
+   `https://careerpilot-ai-vercel.vercel.app/auth/callback` and
+   `http://localhost:3000/auth/callback`. Also allow
+   `http://localhost:5173/auth/callback` for the repository's default Vite
+   development port. Signup and resend links use the production callback in
+   production and the current localhost origin only during Vite development.
+   In **Authentication → Email Templates → Confirm signup**,
+   keep the confirmation link pointed at `{{ .ConfirmationURL }}`; do not
+   hardcode `localhost` or replace it with a direct app URL. Supabase's verify
+   endpoint then redirects to the requested callback, where the browser client
+   automatically exchanges the PKCE code and persists the session.
+5. Never add `GROQ_API_KEY`, `DATABASE_URL`, `DIRECT_URL`,
    `AI_SERVICE_INTERNAL_TOKEN`, or a Supabase service-role key to Vercel or any
    `VITE_*` variable.
-5. Deploy the frontend only after the backend URL is known. Then set the exact
+6. Deploy the frontend only after the backend URL is known. Then set the exact
    Vercel production origin in the Render backend's `FRONTEND_URL` and redeploy
    the backend if it changed.
 

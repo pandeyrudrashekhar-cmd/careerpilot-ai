@@ -5,7 +5,9 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import type { Session } from '@supabase/supabase-js'
 import { AuthProvider, useAuth } from './AuthContext'
 import { ProtectedRoute } from '../components/auth/ProtectedRoute'
+import { AuthCallbackPage } from '../pages/AuthCallbackPage'
 import { LoginPage } from '../pages/LoginPage'
+import { SignupPage } from '../pages/SignupPage'
 
 const { auth } = vi.hoisted(() => ({
   auth: {
@@ -13,6 +15,7 @@ const { auth } = vi.hoisted(() => ({
     onAuthStateChange: vi.fn(),
     signInWithPassword: vi.fn(),
     signUp: vi.fn(),
+    resend: vi.fn(),
     signOut: vi.fn(),
     authCallback: undefined as ((event: string, session: Session | null) => void) | undefined,
   },
@@ -21,6 +24,7 @@ const { auth } = vi.hoisted(() => ({
 vi.mock('../lib/supabase', () => ({
   supabase: { auth },
   supabaseConfigurationError: null,
+  getAuthCallbackUrl: () => 'https://careerpilot-ai-vercel.vercel.app/auth/callback',
   requireSupabase: () => ({ auth }),
 }))
 
@@ -60,6 +64,8 @@ function renderRoutes(path = '/dashboard') {
         <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/signup" element={<SignupPage />} />
+            <Route path="/auth/callback" element={<AuthCallbackPage />} />
             <Route path="/dashboard" element={<ProtectedRoute><TestDashboard /></ProtectedRoute>} />
           </Routes>
         </MemoryRouter>
@@ -77,6 +83,8 @@ describe('Supabase authentication', () => {
       return { data: { subscription: { unsubscribe: vi.fn() } } }
     })
     auth.signInWithPassword.mockResolvedValue({ data: { session }, error: null })
+    auth.signUp.mockResolvedValue({ data: { session: null }, error: null })
+    auth.resend.mockResolvedValue({ data: {}, error: null })
     auth.signOut.mockResolvedValue({ error: null })
   })
 
@@ -113,6 +121,39 @@ describe('Supabase authentication', () => {
       password: 'entered-password',
     }))
     expect(await screen.findByText('Protected dashboard')).toBeTruthy()
+  })
+
+  it('sends signup confirmation to the production callback', async () => {
+    renderRoutes('/signup')
+
+    fireEvent.change(screen.getByLabelText('Full name'), { target: { value: 'Rudra Shekhar' } })
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'rudra@example.test' } })
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'valid-password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+
+    await waitFor(() => expect(auth.signUp).toHaveBeenCalledWith({
+      email: 'rudra@example.test',
+      password: 'valid-password',
+      options: {
+        data: { display_name: 'Rudra Shekhar' },
+        emailRedirectTo: 'https://careerpilot-ai-vercel.vercel.app/auth/callback',
+      },
+    }))
+  })
+
+  it('offers resend confirmation for expired links and uses the callback URL', async () => {
+    renderRoutes('/auth/callback?error_code=otp_expired')
+
+    expect(await screen.findByText(/confirmation link is invalid or has expired/i)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'rudra@example.test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Resend confirmation email' }))
+
+    await waitFor(() => expect(auth.resend).toHaveBeenCalledWith({
+      type: 'signup',
+      email: 'rudra@example.test',
+      options: { emailRedirectTo: 'https://careerpilot-ai-vercel.vercel.app/auth/callback' },
+    }))
+    expect(await screen.findByText(/a new email has been sent/i)).toBeTruthy()
   })
 
   it('does not authenticate when Supabase rejects the entered credentials', async () => {
