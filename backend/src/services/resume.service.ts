@@ -6,7 +6,7 @@ import { config } from '../config/env'
 import { ApiError } from '../utils/ApiError'
 import { extractResumeText, getResumeExtension, validateResumeFileContent } from './resumeFile.service'
 import { createResumeAnalysisProvider } from './resumeAnalysisProvider.service'
-import { createResumeStorage, type ResumeStorage } from './resumeStorage.service'
+import { createResumeStorage, isValidResumeUploadPath, type ResumeStorage } from './resumeStorage.service'
 import { measureResumeStage } from '../middleware/resumePerformance'
 
 export interface ResumeUpload {
@@ -32,6 +32,9 @@ export function createResumeService(dependencies: ResumeServiceDependencies = {}
       validateResumeFileContent(file.originalname, file.mimetype, file.buffer)
       const extension = getResumeExtension(file.originalname)
       const storagePath = `${userId}/${randomUUID()}${extension}`
+      if (!isValidResumeUploadPath(storagePath)) {
+        throw new ApiError(400, 'Invalid resume storage path')
+      }
       const storage = storageFor(accessToken)
 
       await storage.upload(storagePath, file.buffer, file.mimetype)

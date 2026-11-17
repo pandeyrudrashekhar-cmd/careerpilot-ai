@@ -2,6 +2,31 @@ import { createClient } from '@supabase/supabase-js'
 import { config } from '../config/env'
 import { ApiError } from '../utils/ApiError'
 
+const uuidPathSegment = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const resumeUploadPathPattern = new RegExp(`^${uuidPathSegment}/${uuidPathSegment}\\.(?:pdf|docx)$`, 'i')
+
+export function isValidResumeUploadPath(path: unknown): path is string {
+  return typeof path === 'string'
+    && path.length <= 1024
+    && resumeUploadPathPattern.test(path)
+}
+
+function assertValidResumeUploadPath(path: string): void {
+  if (!isValidResumeUploadPath(path)) {
+    throw new ApiError(400, 'Invalid resume storage path')
+  }
+}
+
+function getStoragePathDiagnostic(path: string) {
+  return {
+    pathLength: path.length,
+    pathSegmentCount: path.split('/').length,
+    pathHasLeadingSlash: path.startsWith('/'),
+    pathHasTrailingSlash: path.endsWith('/'),
+    pathHasUnsafeCharacters: /[\\?#%\u0000-\u001f]/.test(path),
+  }
+}
+
 function getStorageUploadDiagnostic(error: unknown): {
   errorName: string
   message: string
@@ -50,7 +75,8 @@ export function createResumeStorage(accessToken: string): ResumeStorage {
     throw new ApiError(503, 'Supabase Storage is not configured')
   }
 
-  const supabase = createClient(config.supabaseUrl, config.supabaseAnonKey, {
+  const projectUrl = new URL(config.supabaseUrl)
+  const supabase = createClient(projectUrl.origin, config.supabaseAnonKey, {
     auth: {
       autoRefreshToken: false,
       persistSession: false,
@@ -64,13 +90,17 @@ export function createResumeStorage(accessToken: string): ResumeStorage {
 
   return {
     async upload(path, buffer, contentType) {
+      assertValidResumeUploadPath(path)
       const { error } = await bucket.upload(path, buffer, {
         contentType,
         upsert: false,
       })
       if (error) {
         console.error('[resume-storage] upload failed', {
+          operation: 'upload',
           bucket: config.supabaseResumeBucket,
+          supabaseUrlHasPathPrefix: projectUrl.pathname !== '/',
+          ...getStoragePathDiagnostic(path),
           ...getStorageUploadDiagnostic(error),
         })
         throw new ApiError(502, 'Resume could not be uploaded to private storage')

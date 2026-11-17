@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 const test = require('node:test')
 const { ApiError } = require('../dist/utils/ApiError')
 const { createResumeService } = require('../dist/services/resume.service')
+const { isValidResumeUploadPath } = require('../dist/services/resumeStorage.service')
 const {
   extractResumeText,
   validateResumeFileContent,
@@ -81,11 +82,42 @@ test('resume upload stores private object first and persists owner-scoped metada
   assert.equal(uploaded.buffer, validPdf)
   assert.equal(uploaded.contentType, 'application/pdf')
   assert.ok(uploaded.path.startsWith(`${userId}/`))
+  assert.equal(isValidResumeUploadPath(uploaded.path), true)
   assert.equal(created.userId, userId)
   assert.equal(created.storagePath, uploaded.path)
   assert.equal(created.fileSizeBytes, BigInt(validPdf.length))
   assert.equal(created.isActive, true)
   assert.equal(resume.id, 'resume-id')
+})
+
+test('resume upload rejects an invalid authenticated user ID before storage or persistence', async () => {
+  let storageCalls = 0
+  let transactionCalls = 0
+  const service = createResumeService({
+    database: {
+      $transaction: async () => { transactionCalls += 1 },
+    },
+    createStorage: () => {
+      storageCalls += 1
+      return {
+        upload: async () => {},
+        remove: async () => {},
+        download: async () => validPdf,
+      }
+    },
+  })
+
+  await assert.rejects(
+    service.upload(undefined, 'token', {
+      originalname: 'resume.pdf',
+      mimetype: 'application/pdf',
+      size: validPdf.length,
+      buffer: validPdf,
+    }),
+    (error) => error instanceof ApiError && error.statusCode === 400,
+  )
+  assert.equal(storageCalls, 0)
+  assert.equal(transactionCalls, 0)
 })
 
 test('resume detail lookup scopes by both resume ID and authenticated owner', async () => {
