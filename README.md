@@ -170,7 +170,7 @@ Knowledge routes require no client-supplied user ID; ingest/reindex build a comp
 
 Knowledge ingestion gathers only records scoped to the verified user. Resume content comes from the active resume's latest completed analysis; jobs are included only when referenced by that user's applications or matches. Re-ingestion is a full snapshot replacement in the new local-vector table, so deleted or changed sources are removed on the next ingest/reindex. New embeddings use the pinned `sentence-transformers/all-MiniLM-L6-v2` ONNX model and are normalized to 384 dimensions; tokenizer-aware chunks are limited to 224 wordpieces including special tokens. Retrieval uses that same model and filters by `userId` in the parameterized pgvector query. Copilot chat uses Groq, citations remain tied to retrieved sources, and retrieved text is treated as untrusted input.
 
-Batch 7 adds `backend/prisma/migrations/0004_copilot_knowledge_vectors/migration.sql`, which creates the legacy 1536-dimensional `KnowledgeChunk` table. Phase 3B adds `backend/prisma/migrations/0005_local_embedding_vectors/migration.sql` with a separate 384-dimensional `KnowledgeChunkLocal` table and owner-scoped indexes, RLS, and grants revocation. The new migration is additive and leaves the legacy table and its vectors untouched. **Do not apply either migration or run production re-indexing until approved.** Missing local model, provider, or database configuration returns an explicit error rather than fake embeddings or answers. Render compatibility has not been established.
+Batch 7 adds `backend/prisma/migrations/0004_copilot_knowledge_vectors/migration.sql`, which creates the legacy 1536-dimensional `KnowledgeChunk` table. Phase 3B adds `backend/prisma/migrations/0005_local_embedding_vectors/migration.sql` with a separate 384-dimensional `KnowledgeChunkLocal` table and owner-scoped indexes, RLS, and grants revocation. The new migration is additive and leaves the legacy table and its vectors untouched. **Do not apply either migration or run production re-indexing until approved.** Missing local model, provider, or database configuration returns an explicit error rather than fake embeddings or answers. Render Free cannot route private-network traffic to the AI service, so configure the backend's `AI_SERVICE_URL` with the AI service's HTTPS URL; private networking remains supported on deployment plans that provide it. Live Render compatibility has not been verified.
 
 Resume uploads default to a 10 MiB limit (`RESUME_MAX_SIZE_BYTES`), accept matching PDF/DOCX extension and MIME types, and are stored in the private Storage bucket rather than PostgreSQL.
 
@@ -204,15 +204,27 @@ Configure both private service `.env` files with `GROQ_API_KEY` and, optionally,
 
 See [docs/deployment.md](docs/deployment.md) for the Vercel/Render/Supabase setup, required environment variables, health checks, model caching, and unverified Linux/free-tier constraints. Deployment is not performed automatically.
 
-####CE_ID_B"
-    ) | ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+### AI-service tests
+
+After installing `ai-service/requirements.txt`, run the offline suite from the
+repository root:
+
+```powershell
+Push-Location ai-service
+try {
+    .\venv\Scripts\python.exe -m pytest -q
+} finally {
+    Pop-Location
 }
-if ($null -ne $testExitCode) { exit $testExitCode }
 ```
 
-Ordinary AI-service tests do not opt in to remote access and skip this integration test. Opt-in live ONNX/pgvector integration test
-
-`tests/test_local_embedding_integration.py` exercises the production local embedding, ingestion, and user-filtered retrieval code against Supabase. It never invokes remote chat generation or remote embeddings. The test is disabled unless `CAREERPILOT_ONNX_REMOTE_TEST=1` is set and requires an explicit test database URL; it never falls back to the AI service or backend `.env` database configuration.
+The offline suite skips remote access by default. The opt-in live
+ONNX/pgvector integration test in
+`ai-service/tests/test_local_embedding_integration.py` exercises production
+local embedding, ingestion, and user-filtered retrieval against Supabase. It
+never invokes remote chat generation or remote embeddings. The test requires
+`CAREERPILOT_ONNX_REMOTE_TEST=1` and an explicit test database URL; it never
+falls back to the AI service or backend `.env` database configuration.
 
 The test is hard-bound to the approved disposable project reference and the two dedicated user/source ID pairs documented below. Before writing, it verifies both users exist and have no rows in `KnowledgeChunkLocal`, and that neither source ID is already in use. Ingestion uses the existing user-wide snapshot replacement function, so do not repurpose these users for real CareerPilot data. Its `finally` block attempts exact `(userId, sourceType, sourceId)` deletion for both test sources and verifies those pairs are empty; it never deletes a user or an entire snapshot. Do not run this test against production users.
 
@@ -246,7 +258,11 @@ try {
         "CAREERPILOT_TEST_USER_ID_A",
         "CAREERPILOT_TEST_USER_ID_B",
         "CAREERPILOT_TEST_SOURCE_ID_A",
-        "CAREERPILOT_TEST_SOUR
+        "CAREERPILOT_TEST_SOURCE_ID_B"
+    ) | ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+}
+if ($null -ne $testExitCode) { exit $testExitCode }
+```
 
 ### 5. Frontend Environment Setup
 

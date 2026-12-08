@@ -5,6 +5,7 @@ import { config } from '../config/env'
 import { ApiError } from '../utils/ApiError'
 import { provisionUser } from '../services/user.service'
 import { getResumeReadRoute, measureResumeStage } from './resumePerformance'
+import { logStructured } from '../utils/structuredLog'
 
 const claimsSchema = z.object({
   sub: z.string().uuid(),
@@ -56,10 +57,21 @@ export function createAuthenticateMiddleware(
   const ensureUser = dependencies.provisionUser ?? provisionUser
 
   return async (request, _response, next) => {
+    const isCopilotRequest = request.originalUrl.startsWith('/api/copilot/')
+    const logAuthFailure = (status: number, errorCode: string) => {
+      if (isCopilotRequest) {
+        logStructured('copilot.authentication.failed', {
+          request_id: request.requestId,
+          status,
+          error_code: errorCode,
+        }, 'error')
+      }
+    }
     const authorization = request.header('authorization')
     const match = authorization?.match(/^Bearer\s+(\S+)$/i)
 
     if (!match) {
+      logAuthFailure(401, 'MISSING_OR_MALFORMED_BEARER_TOKEN')
       next(new ApiError(401, 'A valid bearer token is required'))
       return
     }
@@ -82,13 +94,21 @@ export function createAuthenticateMiddleware(
         () => ensureUser(claims.data.sub, claims.data.email)
       )
       request.auth = { userId: claims.data.sub, accessToken: match[1] }
+      if (isCopilotRequest) {
+        logStructured('copilot.authentication.succeeded', {
+          request_id: request.requestId,
+        })
+      }
       next()
     } catch (error) {
       if (error instanceof ApiError) {
+        logAuthFailure(error.statusCode, 'AUTHENTICATION_REJECTED')
         next(error)
       } else if (isInvalidTokenError(error)) {
+        logAuthFailure(401, 'INVALID_OR_EXPIRED_TOKEN')
         next(new ApiError(401, 'Invalid or expired authentication token'))
       } else {
+        logAuthFailure(503, 'AUTH_PROVIDER_UNAVAILABLE')
         next(new ApiError(503, 'Supabase authentication is temporarily unavailable'))
       }
     }

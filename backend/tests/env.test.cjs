@@ -39,6 +39,14 @@ test('preserves a valid HTTPS AI service URL', () => {
   assert.equal(result.stdout, url)
 })
 
+test('accepts a deployment-supplied HTTPS AI service URL', () => {
+  const url = 'https://ai.example.net'
+  const result = loadConfig(url)
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, url)
+})
+
 test('preserves support for a bare public Render hostname', () => {
   const result = loadConfig('careerpilot-ai-service-gnra.onrender.com')
 

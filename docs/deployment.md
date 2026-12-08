@@ -2,7 +2,7 @@
 
 This guide describes the existing Vercel, Render, and Supabase architecture.
 It does not deploy services, create resources, apply migrations, or modify user
-data. Use the `master` branch and review `render.yaml` before creating a
+data. Use the `main` branch and review `render.yaml` before creating a
 Blueprint.
 
 ## Deployment blockers to resolve first
@@ -60,7 +60,7 @@ Blueprint.
 ## 2. Create the Render Blueprint
 
 1. In Render, choose **New → Blueprint**, connect
-   `pandeyrudrashekhar-cmd/careerpilot-ai`, select branch **`master`**, and
+   `pandeyrudrashekhar-cmd/careerpilot-ai`, select branch **`main`**, and
    review the Blueprint preview before applying it.
 2. Confirm the preview contains exactly these two web services:
 
@@ -69,11 +69,13 @@ Blueprint.
    | `careerpilot-ai-service` | `ai-service` | Python (`ai-service/.python-version`, 3.14) | `pip install -r requirements.txt` | `uvicorn main:app --host 0.0.0.0 --port $PORT` | `/health` |
    | `careerpilot-backend` | `backend` | Node 24.16.0 (`backend/.node-version`) | `npm ci --include=dev && npm run db:generate && npm run build` | `npm run start` | `/api/health` |
 
-   The branch is pinned to `master` on both services in `render.yaml`. The
-   backend's `AI_SERVICE_URL` is linked to the AI service's Render `host`
-   reference. The backend accepts its private hostname as
-   `http://<private-hostname>:10000`; a public `.onrender.com` hostname is
-   normalized to HTTPS. Do not replace it with a localhost address.
+   The branch is pinned to `main` on both services in `render.yaml`. The
+   backend's `AI_SERVICE_URL` is entered manually because Render Free web
+   services cannot receive private-network traffic. For this Blueprint, use
+   the AI service's HTTPS URL, such as
+   `https://<careerpilot-ai-service>.onrender.com`. The backend still accepts
+   `http://<private-hostname>:10000` when the selected deployment plan supports
+   private service networking. Do not use a localhost address in deployment.
 3. Create/review the Blueprint services. Do not enable production traffic until
    all manual values below are entered and verified. `sync: false` values are
    intentionally prompted for manually; they are not stored in the repository.
@@ -95,6 +97,10 @@ The selected `model_quint8_avx2.onnx` requires AVX2. The service uses the
 ONNX CPU provider and one intra-op/inter-op thread; keep it at one Uvicorn
 worker unless memory and CPU are measured on the target plan.
 
+The AI service `/health` endpoint is a liveness check. `/ready` additionally
+checks required AI/database configuration and performs a read-only database
+ping; it does not call Groq or download/load the ONNX model.
+
 ### Backend environment
 
 | Name | Entry |
@@ -103,7 +109,7 @@ worker unless memory and CPU are measured on the target plan.
 | `NODE_VERSION` | Blueprint default: `24.16.0`; also pinned by `backend/.node-version`. |
 | `PORT` | Supplied by Render; the backend reads this value and binds its Express listener to it. |
 | `FRONTEND_URL` | Manually enter the exact Vercel production origin, for example `https://<your-project>.vercel.app`, with no path or trailing slash. This is the CORS allowlist; previews are not implicitly allowed. |
-| `AI_SERVICE_URL` | Render Blueprint reference to `careerpilot-ai-service` host. A private Render hostname uses internal HTTP on port `10000`; a public `.onrender.com` hostname uses HTTPS. |
+| `AI_SERVICE_URL` | Manually enter the AI service URL. Use its HTTPS URL on Render Free; use `http://<private-hostname>:10000` only when the deployment supports private service networking. |
 | `AI_SERVICE_INTERNAL_TOKEN` | Manually enter the same random value used by the AI service. |
 | `DATABASE_URL` | Manually enter the Supabase transaction-pooler connection URL. |
 | `DIRECT_URL` | Manually enter the Supabase session/direct connection URL. |
@@ -156,11 +162,16 @@ worker unless memory and CPU are measured on the target plan.
 
 1. Complete Supabase setup, JWT-key compatibility confirmation, private bucket
    policies, and the separately approved migrations.
-2. Review and create the Render Blueprint on `master`. Confirm AI service
-   health at `/health`; then confirm backend health at `/api/health`.
-3. Enter all manual Render environment values, verify the generated AI-service
-   reference is HTTPS, and verify both services show the intended branch and
-   monorepo root directory.
+2. Review and create the Render Blueprint on `main`. Confirm the Blueprint's
+   AI-service health check at `/health`, then confirm backend health at
+   `/api/health`. As a separate post-deploy check, request `/ready` on the AI
+   service to verify required configuration and database connectivity; this
+   readiness check does not exercise Groq inference or load the ONNX model.
+3. Enter all manual Render environment values, including the backend
+   `AI_SERVICE_URL`; for Render Free, set it to the AI service's HTTPS
+   `.onrender.com` URL. Verify both services show the intended branch and
+   monorepo root directory. The internal token remains configured only on the
+   backend and AI service, never in the frontend.
 4. Deploy the Vercel frontend with the three public variables above. Add its
    final production origin to `FRONTEND_URL`.
 5. Using a designated test account, smoke-test login/logout, authenticated

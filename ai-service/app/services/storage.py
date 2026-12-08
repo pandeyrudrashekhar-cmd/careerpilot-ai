@@ -81,6 +81,17 @@ WHERE "userId" = $1
 ORDER BY "chunkIndex" ASC
 LIMIT $5
 """
+READINESS_SQL = """
+SELECT to_regclass('public."KnowledgeChunkLocal"') IS NOT NULL AS table_exists,
+       EXISTS (
+           SELECT 1
+           FROM pg_catalog.pg_type AS vector_type
+           JOIN pg_catalog.pg_namespace AS vector_schema
+             ON vector_schema.oid = vector_type.typnamespace
+           WHERE vector_schema.nspname = 'extensions'
+             AND vector_type.typname = 'vector'
+       ) AS vector_exists
+"""
 
 _KNOWLEDGE_SETUP_SQLSTATES = {"42P01", "42704", "42883", "3F000"}
 
@@ -197,6 +208,16 @@ class PostgresStorage:
                 raise map_database_error(exc) from exc
             self._database_url = settings.database_url
             return self._pool
+
+    async def ping(self, settings: Settings) -> None:
+        pool = await self._get_pool(settings)
+        try:
+            async with pool.acquire(timeout=5) as connection:
+                readiness = await connection.fetchrow(READINESS_SQL, timeout=5)
+        except Exception as exc:
+            raise map_database_error(exc) from exc
+        if not readiness["table_exists"] or not readiness["vector_exists"]:
+            raise DatabaseConfigurationError()
 
     async def _fetch_existing(
         self,

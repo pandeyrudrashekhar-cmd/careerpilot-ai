@@ -146,6 +146,7 @@ test('saves user and assistant messages, bounds memory, and returns source refer
 test('persists a response returned through the authenticated AI service client', async () => {
   const { database, state } = createDatabase()
   let outboundRequest
+  const requestId = '44ecb337-2268-471c-9464-232dc65cd8a3'
   const aiClient = createAiServiceClient(
     'http://ai.internal',
     'internal-integration-token-at-least-32-characters',
@@ -164,10 +165,12 @@ test('persists a response returned through the authenticated AI service client',
     userId,
     conversationId,
     sendCopilotMessageSchema.parse({ content: 'What does my profile say about APIs?' }),
+    requestId,
   )
 
   assert.equal(outboundRequest.url, 'http://ai.internal/internal/v1/copilot/respond')
   assert.equal(outboundRequest.options.headers['X-Internal-Token'], 'internal-integration-token-at-least-32-characters')
+  assert.equal(outboundRequest.options.headers['X-Request-ID'], requestId)
   assert.deepEqual(outboundRequest.body, {
     userId,
     query: 'What does my profile say about APIs?',
@@ -200,6 +203,62 @@ test('persists a response returned through the authenticated AI service client',
       contextExpanded: true,
     },
   ])
+})
+
+test('maps AI service timeouts to a sanitized gateway timeout', async () => {
+  const requestId = '44ecb337-2268-471c-9464-232dc65cd8a3'
+  const aiClient = createAiServiceClient(
+    'http://ai.internal',
+    'internal-integration-token-at-least-32-characters',
+    async () => { throw new DOMException('private network detail', 'TimeoutError') },
+  )
+
+  await assert.rejects(
+    aiClient.respond(userId, 'Help me prepare.', [], requestId),
+    (error) => error instanceof ApiError
+      && error.statusCode === 504
+      && error.message === 'Copilot service timed out',
+  )
+})
+
+test('maps AI response-body read timeouts to a sanitized gateway timeout', async () => {
+  const aiClient = createAiServiceClient(
+    'http://ai.internal',
+    'internal-integration-token-at-least-32-characters',
+    async () => {
+      const response = new Response('{}', { status: 200 })
+      response.json = async () => {
+        throw new DOMException('private body read detail', 'TimeoutError')
+      }
+      return response
+    },
+  )
+
+  await assert.rejects(
+    aiClient.respond(userId, 'Help me prepare.', []),
+    (error) => error instanceof ApiError
+      && error.statusCode === 504
+      && error.message === 'Copilot service timed out',
+  )
+})
+
+test('rejects invalid AI service response schemas without returning upstream details', async () => {
+  const aiClient = createAiServiceClient(
+    'http://ai.internal',
+    'internal-integration-token-at-least-32-characters',
+    async () => new Response(JSON.stringify({
+      answer: 'Not a valid contract',
+      sources: [],
+      provider: 'untrusted-provider',
+    }), { status: 200 }),
+  )
+
+  await assert.rejects(
+    aiClient.respond(userId, 'Help me prepare.', []),
+    (error) => error instanceof ApiError
+      && error.statusCode === 502
+      && error.message === 'AI service returned an invalid Copilot response',
+  )
 })
 
 test('rejects foreign and archived conversations before creating messages', async () => {

@@ -3,7 +3,7 @@ services:
     name: careerpilot-ai-service
     runtime: python
     plan: free
-    branch: master
+    branch: main
     rootDir: ai-service
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
@@ -26,7 +26,7 @@ services:
     name: careerpilot-backend
     runtime: node
     plan: free
-    branch: master
+    branch: main
     rootDir: backend
     buildCommand: npm ci --include=dev && npm run db:generate && npm run build
     startCommand: npm run start
@@ -39,10 +39,7 @@ services:
       - key: FRONTEND_URL
         sync: false
       - key: AI_SERVICE_URL
-        fromService:
-          type: web
-          name: careerpilot-ai-service
-          property: host
+        sync: false
       - key: AI_SERVICE_INTERNAL_TOKEN
         sync: false
       - key: DATABASE_URL
