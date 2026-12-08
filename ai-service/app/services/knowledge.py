@@ -1,3 +1,4 @@
+import logging
 import re
 from typing import Any
 from uuid import UUID
@@ -6,6 +7,7 @@ from pydantic import ValidationError
 
 from app.core.config import EMBEDDING_DIMENSIONS, Settings
 from app.core.errors import ProviderError
+from app.core.observability import log_event
 from app.models.knowledge import (
     CopilotRequest,
     CopilotResponse,
@@ -240,39 +242,81 @@ async def respond_to_copilot(
     provider: CopilotProvider,
     storage: PostgresStorage,
 ) -> CopilotResponse:
+    log_event("copilot.configuration.validation.started")
     settings.require_chat_configuration()
     settings.require_embedding_configuration()
+    log_event("copilot.configuration.validation.completed")
 
     retrieval_queries = _retrieval_queries(payload.query)
-    query_vectors = await provider.embed_texts(retrieval_queries)
+    log_event(
+        "copilot.embedding.started",
+        provider=provider.provider_name,
+        query_count=len(retrieval_queries),
+    )
+    try:
+        query_vectors = await provider.embed_texts(retrieval_queries)
+    except Exception as exc:
+        log_event(
+            "copilot.stage.failed",
+            level=logging.ERROR,
+            stage="embedding",
+            error_type=type(exc).__name__,
+        )
+        raise
+    log_event(
+        "copilot.embedding.completed",
+        vector_count=len(query_vectors),
+    )
     if len(query_vectors) != len(retrieval_queries):
         raise ProviderError("Embedding provider returned an incomplete response")
     matches_by_id: dict[str, dict[str, Any]] = {}
-    for query_vector in query_vectors:
-        query_embedding = validate_embedding(query_vector, EMBEDDING_DIMENSIONS)
-        query_matches = await storage.retrieve(
-            settings,
-            payload.user_id,
-            query_embedding,
-            top_k=RETRIEVAL_TOP_K,
-            similarity_threshold=RETRIEVAL_SIMILARITY_THRESHOLD,
+    log_event("copilot.rag_retrieval.started", query_count=len(query_vectors))
+    try:
+        for query_vector in query_vectors:
+            query_embedding = validate_embedding(query_vector, EMBEDDING_DIMENSIONS)
+            query_matches = await storage.retrieve(
+                settings,
+                payload.user_id,
+                query_embedding,
+                top_k=RETRIEVAL_TOP_K,
+                similarity_threshold=RETRIEVAL_SIMILARITY_THRESHOLD,
+            )
+            for match in query_matches:
+                match_id = str(match["id"])
+                existing = matches_by_id.get(match_id)
+                if existing is None or match["similarity"] > existing["similarity"]:
+                    matches_by_id[match_id] = match
+    except Exception as exc:
+        log_event(
+            "copilot.stage.failed",
+            level=logging.ERROR,
+            stage="rag_retrieval",
+            error_type=type(exc).__name__,
         )
-        for match in query_matches:
-            match_id = str(match["id"])
-            existing = matches_by_id.get(match_id)
-            if existing is None or match["similarity"] > existing["similarity"]:
-                matches_by_id[match_id] = match
+        raise
     matches = sorted(
         matches_by_id.values(),
         key=lambda match: match["similarity"],
         reverse=True,
     )[:RETRIEVAL_TOP_K]
-    expanded = await _expand_project_context(
-        settings,
-        payload.user_id,
-        matches,
-        storage,
-    )
+    log_event("copilot.rag_retrieval.completed", chunk_count=len(matches))
+    log_event("copilot.context_expansion.started", seed_count=len(matches))
+    try:
+        expanded = await _expand_project_context(
+            settings,
+            payload.user_id,
+            matches,
+            storage,
+        )
+    except Exception as exc:
+        log_event(
+            "copilot.stage.failed",
+            level=logging.ERROR,
+            stage="context_expansion",
+            error_type=type(exc).__name__,
+        )
+        raise
+    log_event("copilot.context_expansion.completed", chunk_count=len(expanded))
     retrieved = [
         CopilotSource.model_validate(
             {
@@ -292,13 +336,39 @@ async def respond_to_copilot(
         )
         for match in [*matches, *expanded]
     ]
-    context = build_prompt_context(
-        payload.query,
-        payload.history,
-        retrieved,
-        max_tokens=MAX_CONTEXT_TOKEN_BUDGET,
+    log_event("copilot.prompt_construction.started", source_count=len(retrieved))
+    try:
+        context = build_prompt_context(
+            payload.query,
+            payload.history,
+            retrieved,
+            max_tokens=MAX_CONTEXT_TOKEN_BUDGET,
+        )
+    except Exception as exc:
+        log_event(
+            "copilot.stage.failed",
+            level=logging.ERROR,
+            stage="prompt_construction",
+            error_type=type(exc).__name__,
+        )
+        raise
+    log_event("copilot.prompt_construction.completed", source_count=len(context.sources))
+    log_event(
+        "copilot.provider.request.started",
+        provider=provider.provider_name,
+        source_count=len(context.sources),
     )
-    raw_answer = await provider.answer(context.messages)
+    try:
+        raw_answer = await provider.answer(context.messages)
+    except Exception as exc:
+        log_event(
+            "copilot.stage.failed",
+            level=logging.ERROR,
+            stage="provider",
+            error_type=type(exc).__name__,
+        )
+        raise
+    log_event("copilot.provider.request.completed", provider=provider.provider_name)
     try:
         validated = CopilotModelAnswer.model_validate({"answer": raw_answer})
     except ValidationError as exc:

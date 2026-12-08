@@ -42,6 +42,7 @@ from app.services.storage import (
     ADJACENT_CHUNKS_SQL,
     EXISTING_EMBEDDINGS_SQL,
     PostgresStorage,
+    READINESS_SQL,
     REPLACE_INSERT_SQL,
     RETRIEVAL_SQL,
     SNAPSHOT_LOCK_SQL,
@@ -485,6 +486,50 @@ def test_snapshot_insert_includes_required_sha256_content_hash():
     asyncio.run(run())
 
 
+def test_storage_readiness_requires_vector_table_and_extension():
+    async def run():
+        class Connection:
+            readiness = {"table_exists": True, "vector_exists": True}
+
+            async def fetchrow(self, query, *, timeout):
+                assert query == READINESS_SQL
+                assert timeout == 5
+                return self.readiness
+
+        class Acquire:
+            def __init__(self, connection):
+                self.connection = connection
+
+            async def __aenter__(self):
+                return self.connection
+
+            async def __aexit__(self, *exc):
+                return False
+
+        class Pool:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def acquire(self, *, timeout):
+                assert timeout == 5
+                return Acquire(self.connection)
+
+        connection = Connection()
+
+        async def factory(**kwargs):
+            return Pool(connection)
+
+        storage = PostgresStorage(pool_factory=factory)
+        settings = Settings(database_url="postgresql://not-used.invalid/database")
+        await storage.ping(settings)
+
+        connection.readiness = {"table_exists": False, "vector_exists": True}
+        with pytest.raises(DatabaseConfigurationError):
+            await storage.ping(settings)
+
+    asyncio.run(run())
+
+
 def test_snapshot_advisory_lock_receives_text_without_changing_database_uuids():
     async def run():
         class Transaction:
@@ -579,6 +624,38 @@ def test_missing_or_mismatched_internal_token_is_rejected(monkeypatch):
         ).status_code == 401
 
 
+def test_copilot_failure_returns_correlation_id_without_provider_details(monkeypatch, caplog):
+    class BrokenProvider(FakeProvider):
+        async def answer(self, messages):
+            raise RuntimeError("private provider response")
+
+    request_id = "44ecb337-2268-471c-9464-232dc65cd8a3"
+    make_client(monkeypatch, provider=BrokenProvider())
+    client = TestClient(app, raise_server_exceptions=False)
+    with client:
+        response = client.post(
+            "/internal/v1/copilot/respond",
+            json={
+                "userId": str(USER_ID),
+                "query": "Help me prepare.",
+                "history": [],
+            },
+            headers={
+                "X-Internal-Token": TOKEN,
+                "X-Request-ID": request_id,
+            },
+        )
+
+    assert response.status_code == 500
+    assert response.headers["X-Request-ID"] == request_id
+    assert response.json() == {
+        "detail": "Internal AI service error",
+        "requestId": request_id,
+    }
+    assert "private provider response" not in response.text
+    assert request_id in caplog.text
+
+
 def test_missing_internal_token_configuration_is_rejected(monkeypatch):
     settings = Settings(ai_service_internal_token=None)
     client, *_ = make_client(monkeypatch, settings=settings)
@@ -590,6 +667,48 @@ def test_missing_internal_token_configuration_is_rejected(monkeypatch):
         )
     assert response.status_code == 503
     assert "not configured" in response.json()["detail"]
+
+
+def test_readiness_checks_required_configuration_and_database_without_details(monkeypatch):
+    class ReadyStorage:
+        async def ping(self, settings):
+            return None
+
+    settings = Settings(
+        ai_service_internal_token=TOKEN,
+        database_url="postgresql://not-used.invalid/database",
+        groq_api_key="not-a-real-key",
+    )
+    client, *_ = make_client(monkeypatch, settings=settings, storage=ReadyStorage())
+    with client:
+        response = client.get("/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "service": "careerpilot-ai-service",
+    }
+
+
+def test_readiness_returns_sanitized_unavailable_status(monkeypatch):
+    from app.core.errors import DatabaseUnavailableError
+
+    class UnavailableStorage:
+        async def ping(self, settings):
+            raise DatabaseUnavailableError("sensitive connection detail")
+
+    settings = Settings(
+        ai_service_internal_token=TOKEN,
+        database_url="postgresql://not-used.invalid/database",
+        groq_api_key="not-a-real-key",
+    )
+    client, *_ = make_client(monkeypatch, settings=settings, storage=UnavailableStorage())
+    with client:
+        response = client.get("/ready")
+
+    assert response.status_code == 503
+    assert response.json() == {"status": "not_ready"}
+    assert "sensitive connection detail" not in response.text
 
 
 def test_short_internal_token_is_invalid_configuration(monkeypatch):

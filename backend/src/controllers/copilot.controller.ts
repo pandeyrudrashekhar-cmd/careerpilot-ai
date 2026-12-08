@@ -43,7 +43,8 @@ export const sendCopilotMessage: RequestHandler = asyncHandler(async (request, r
   const result = await copilotService.send(
     request.auth!.userId,
     getConversationId(request.params.conversationId),
-    parsed.data
+    parsed.data,
+    request.requestId,
   )
   response.status(201).json({ success: true, data: result })
 })

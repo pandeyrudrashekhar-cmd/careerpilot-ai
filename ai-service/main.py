@@ -2,14 +2,18 @@
 CareerPilot AI — FastAPI AI Service Entry Point
 """
 
+import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.core.auth import require_internal_token
-from app.core.errors import AIServiceError
-from app.routers.internal import router as internal_router
+from app.core.config import Settings, get_settings
+from app.core.errors import AIServiceError, ServiceConfigurationError
+from app.core.observability import RequestContextMiddleware, get_request_id, log_event
+from app.routers.internal import router as internal_router, storage_dependency
 from app.services.copilot_provider import CopilotProvider
 from app.services.storage import PostgresStorage
 
@@ -96,10 +100,47 @@ app.include_router(
     dependencies=[Depends(require_internal_token)],
 )
 app.add_middleware(IngestBodyLimitMiddleware)
+app.add_middleware(RequestContextMiddleware)
 
 @app.exception_handler(AIServiceError)
 async def ai_service_error_handler(request: Request, exc: AIServiceError):
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    if request.url.path == "/internal/v1/copilot/respond":
+        log_event(
+            "copilot.request.failed",
+            level=logging.ERROR,
+            stage="service",
+            error_code=type(exc).__name__,
+            status=exc.status_code,
+        )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "requestId": get_request_id()},
+    )
+
+
+@app.exception_handler(Exception)
+async def unexpected_error_handler(request: Request, exc: Exception):
+    request_id = getattr(request.state, "request_id", None)
+    if request.url.path == "/internal/v1/copilot/respond":
+        log_event(
+            "copilot.request.failed",
+            level=logging.ERROR,
+            request_id=request_id,
+            stage="unhandled",
+            error_type=type(exc).__name__,
+            status=500,
+            duration_ms=round(
+                (time.perf_counter() - request.state.request_started_at) * 1000, 1
+            ),
+        )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Internal AI service error",
+            "requestId": request_id,
+        },
+        headers={"X-Request-ID": request_id} if request_id else None,
+    )
 
 
 # ─── Health Check ─────────────────────────────────────────────────────────────
@@ -111,6 +152,32 @@ async def health_check():
         "service": "careerpilot-ai-service",
         "version": "0.1.0",
     }
+
+
+@app.get("/ready", tags=["System"])
+async def readiness_check(
+    settings: Settings = Depends(get_settings),
+    storage: PostgresStorage = Depends(storage_dependency),
+):
+    try:
+        if not settings.ai_service_internal_token:
+            raise ServiceConfigurationError(
+                "Internal authentication is not configured"
+            )
+        settings.require_chat_configuration()
+        settings.require_embedding_configuration()
+        settings.require_database_configuration()
+        await storage.ping(settings)
+    except AIServiceError as exc:
+        log_event(
+            "service.readiness.failed",
+            level=logging.ERROR,
+            error_code=type(exc).__name__,
+            status=503,
+        )
+        return JSONResponse(status_code=503, content={"status": "not_ready"})
+
+    return {"status": "ready", "service": "careerpilot-ai-service"}
 
 
 # ─── Root ─────────────────────────────────────────────────────────────────────

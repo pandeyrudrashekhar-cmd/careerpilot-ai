@@ -5,6 +5,24 @@ interface ApiResponse<T> {
   success: boolean
   data?: T
   message?: string
+  requestId?: string
+}
+
+async function readApiResponse<T>(response: Response): Promise<ApiResponse<T> | undefined> {
+  try {
+    return await response.json() as ApiResponse<T>
+  } catch {
+    return undefined
+  }
+}
+
+function getApiErrorMessage<T>(response: Response, payload?: ApiResponse<T>): string {
+  const message = payload?.message || `Request failed (${response.status}).`
+  const requestId = payload?.requestId ?? response.headers.get('X-Request-ID')
+  if (response.status >= 500 && requestId) {
+    return `${message} (Reference ID: ${requestId})`
+  }
+  return message
 }
 
 export async function apiRequest<T>(
@@ -21,9 +39,9 @@ export async function apiRequest<T>(
     },
   })
 
-  const payload = await response.json() as ApiResponse<T>
-  if (!response.ok || !payload.success || payload.data === undefined) {
-    throw new Error(payload.message || `Request failed (${response.status}).`)
+  const payload = await readApiResponse<T>(response)
+  if (!response.ok || !payload?.success || payload.data === undefined) {
+    throw new Error(getApiErrorMessage(response, payload))
   }
 
   return payload.data
@@ -43,8 +61,8 @@ export async function apiRequestWithoutData(
     },
   })
 
-  const payload = await response.json() as { success: boolean; message?: string }
-  if (!response.ok || !payload.success) {
-    throw new Error(payload.message || `Request failed (${response.status}).`)
+  const payload = await readApiResponse<never>(response)
+  if (!response.ok || !payload?.success) {
+    throw new Error(getApiErrorMessage(response, payload))
   }
 }
